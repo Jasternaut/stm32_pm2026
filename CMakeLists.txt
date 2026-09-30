@@ -1,22 +1,23 @@
-cmake_minimum_required(VERSION 3.0)
+cmake_minimum_required(VERSION 4.2)
 
-# Disable compiler checking
-# Otherwise it will fall with `reference to _exit() not found` error
+# 1. Сначала отключаем проверки компилятора
 set(CMAKE_C_COMPILER_WORKS 1)
 set(CMAKE_CXX_COMPILER_WORKS 1)
 
+#set(ARM_TOOLCHAIN_PATH $ENV{ARM_TOOLCHAIN_PATH})
+set(CMAKE_C_COMPILER arm-none-eabi-gcc)
+set(CMAKE_CXX_COMPILER arm-none-eabi-g++)
+set(OBJCOPY arm-none-eabi-objcopy)
+set(STFLASH st-flash)
+
 project(stm32_template)
+
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11")
 
 set(CMAKE_SHARED_LIBRARY_LINK_C_FLAGS)
 set(CMAKE_SHARED_LIBRARY_LINK_CXX_FLAGS)
 
 set(TARGET_NAME ${PROJECT_NAME})
-
-# Set compiler and utility path (actual if arm-none-eabi is not in PATH env variable)
-set(ARM_TOOLCHAIN_PATH $ENV{ARM_TOOLCHAIN_PATH})
-set(CMAKE_C_COMPILER ${ARM_TOOLCHAIN_PATH}arm-none-eabi-gcc)
-set(OBJCOPY ${ARM_TOOLCHAIN_PATH}arm-none-eabi-objcopy)
-set(STFLASH st-flash)
 
 SET(LIBRARY_OUTPUT_PATH ${PROJECT_BINARY_DIR}/lib)
 SET(EXECUTABLE_OUTPUT_PATH ${PROJECT_BINARY_DIR}/build)
