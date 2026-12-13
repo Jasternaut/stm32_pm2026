@@ -153,14 +153,159 @@ static void spi1_init(void) {
 	SPI1->CR1 |= SPI_CR1_SPE;
 }
 
-static void tim2_init(void) {
-	RCC->APB1ENR |= RCC_APB1ENR_TIM2EN;
-	TIM2->CR1 = 0U;
-	TIM2->PSC = 7199U;
-	TIM2->ARR = 9999U;
-	TIM2->EGR = TIM_EGR_UG;
-	TIM2->SR &= ~TIM_SR_UIF;
-	TIM2->CR1 |= TIM_CR1_CEN;
+static void uart1_send_char(char value) {
+	while ((USART1->SR & USART_SR_TXE) == 0U) {
+	}
+	USART1->DR = (uint32_t)(uint8_t)value;
+}
+
+static void uart1_send_string(const char *text) {
+	while (*text != '\0') {
+		uart1_send_char(*text++);
+	}
+}
+
+static void uart1_init(void) {
+	RCC->APB2ENR |= RCC_APB2ENR_AFIOEN | RCC_APB2ENR_IOPAEN | RCC_APB2ENR_USART1EN;
+	AFIO->MAPR &= ~AFIO_MAPR_USART1_REMAP;
+
+	// PA9: USART1 TX, alternate-function push-pull.
+	GPIOA->CRH &= ~(GPIO_CRH_MODE9 | GPIO_CRH_CNF9);
+	GPIOA->CRH |= GPIO_CRH_MODE9_1 | GPIO_CRH_MODE9_0 | GPIO_CRH_CNF9_1;
+
+	// PA10: USART1 RX, floating input.
+	GPIOA->CRH &= ~(GPIO_CRH_MODE10 | GPIO_CRH_CNF10);
+	GPIOA->CRH |= GPIO_CRH_CNF10_0;
+
+	// 72 MHz APB2 clock / (16 * 9600) = 468.75; BRR 0x1D4C.
+	USART1->BRR = 0x1D4CU;
+	USART1->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE;
+	USART1->CR2 = 0U;
+	USART1->CR3 = 0U;
+}
+
+static void skip_spaces(const char **cursor) {
+	while (**cursor == ' ' || **cursor == '\t') {
+		(*cursor)++;
+	}
+}
+
+static int parse_int32(const char **cursor, int32_t *value) {
+	int64_t number = 0U;
+	int negative = 0;
+
+	skip_spaces(cursor);
+	if (**cursor == '+' || **cursor == '-') {
+		negative = (**cursor == '-');
+		(*cursor)++;
+	}
+
+	if (**cursor < '0' || **cursor > '9') {
+		return 0;
+	}
+
+	while (**cursor >= '0' && **cursor <= '9') {
+		number = number * 10U + (int64_t)(**cursor - '0');
+		(*cursor)++;
+		if (negative) {
+			if (number > (int64_t)INT32_MAX + 1U) {
+				return 0;
+			}
+		} else if (number > INT32_MAX) {
+			return 0;
+		}
+	}
+
+	if (negative) {
+		number = -number;
+	}
+	*value = (int32_t)number;
+	return 1;
+}
+
+static int calculate(const char *line, int32_t *result) {
+	const char *cursor = line;
+	int32_t left;
+	int32_t right;
+	char operation;
+
+	if (!parse_int32(&cursor, &left)) {
+		return 0;
+	}
+
+	skip_spaces(&cursor);
+	operation = *cursor;
+	if (operation != '+' && operation != '-' && operation != '*' && operation != '/') {
+		return 0;
+	}
+	cursor++;
+
+	if (!parse_int32(&cursor, &right)) {
+		return 0;
+	}
+
+	skip_spaces(&cursor);
+	if (*cursor != '\0') {
+		return 0;
+	}
+
+	if (operation == '/' && right == 0) {
+		uart1_send_string("Error: division by zero\r\n> ");
+		return -1;
+	}
+
+	if (operation == '+') {
+		if ((right > 0 && left > INT32_MAX - right) ||
+			(right < 0 && left < INT32_MIN - right)) {
+			uart1_send_string("Error: overflow\r\n> ");
+			return -1;
+		}
+		*result = left + right;
+	} else if (operation == '-') {
+		if ((right < 0 && left > INT32_MAX + right) ||
+			(right > 0 && left < INT32_MIN + right)) {
+			uart1_send_string("Error: overflow\r\n> ");
+			return -1;
+		}
+		*result = left - right;
+	} else if (operation == '*') {
+		const int64_t product = (int64_t)left * (int64_t)right;
+		if (product < INT32_MIN || product > INT32_MAX) {
+			uart1_send_string("Error: overflow\r\n> ");
+			return -1;
+		}
+		*result = (int32_t)product;
+	} else {
+		if (left == INT32_MIN && right == -1) {
+			uart1_send_string("Error: overflow\r\n> ");
+			return -1;
+		}
+		*result = left / right;
+	}
+	return 1;
+}
+
+static void uart1_send_int32(int32_t value) {
+	char buffer[12];
+	uint32_t magnitude;
+	uint32_t position = sizeof(buffer);
+
+	buffer[--position] = '\0';
+	if (value < 0) {
+		magnitude = (uint32_t)(-(int64_t)value);
+	} else {
+		magnitude = (uint32_t)value;
+	}
+
+	do {
+		buffer[--position] = (char)('0' + magnitude % 10U);
+		magnitude /= 10U;
+	} while (magnitude != 0U);
+
+	if (value < 0) {
+		buffer[--position] = '-';
+	}
+	uart1_send_string(&buffer[position]);
 }
 
 int __attribute((noreturn)) main(void) {
@@ -174,14 +319,53 @@ int __attribute((noreturn)) main(void) {
 	ssd1306_init();
 	ssd1306_draw_digit(displayed_digit);
 	ssd1306_update();
-	tim2_init();
+	uart1_init();
+	uart1_send_string("STM32 UART calculator\r\n> ");
 
+	static char line[96];
+	uint32_t line_length = 0U;
+	uint8_t ignore_lf_after_cr = 0U;
 	while (1) {
-		if ((TIM2->SR & TIM_SR_UIF) != 0U) {
-			TIM2->SR &= ~TIM_SR_UIF;
-			displayed_digit = (displayed_digit == 9U) ? 0U : (uint8_t)(displayed_digit + 1U);
-			ssd1306_draw_digit(displayed_digit);
-			ssd1306_update();
+		if ((USART1->SR & USART_SR_RXNE) != 0U) {
+			char received = (char)(USART1->DR & 0xFFU);
+
+			if (ignore_lf_after_cr != 0U) {
+				ignore_lf_after_cr = 0U;
+				if (received == '\n') {
+					continue;
+				}
+			}
+
+			if (received == '\r' || received == '\n') {
+				line[line_length] = '\0';
+				uart1_send_string("\r\n");
+
+				int32_t result;
+				const int status = calculate(line, &result);
+				if (status == 1) {
+					uart1_send_int32(result);
+					uart1_send_string("\r\n> ");
+				} else if (status == 0) {
+					uart1_send_string("Error: invalid input\r\n> ");
+				}
+
+				line_length = 0U;
+				if (received == '\r') {
+					ignore_lf_after_cr = 1U;
+				}
+			} else if (received == '\b' || received == 0x7FU) {
+				if (line_length != 0U) {
+					line_length--;
+					uart1_send_string("\b \b");
+				}
+			} else if (line_length + 1U < sizeof(line)) {
+				line[line_length++] = received;
+				uart1_send_char(received);
+			} else {
+				line[line_length] = '\0';
+				uart1_send_string("\r\nError: invalid input\r\n> ");
+				line_length = 0U;
+			}
 		}
 	}
 }
