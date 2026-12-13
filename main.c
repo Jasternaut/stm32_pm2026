@@ -1,12 +1,7 @@
 #include <stdint.h>
 #include <stm32f10x.h>
 
-#define BUTTON_PIN (1U << 0U)
 #define LED_PIN (1U << 13U)
-#define BUTTON_POLL_TICKS 10000U
-#define BUTTON_DEBOUNCE_SAMPLES 20U
-#define BLINK_SLOW_TICKS 8000000U
-#define BLINK_FAST_TICKS 2000000U
 
 #define OLED_WIDTH 128U
 #define OLED_HEIGHT 64U
@@ -16,6 +11,20 @@
 #define OLED_RESET_PIN (1U << 2U)
 
 static uint8_t oled_buffer[OLED_BUFFER_SIZE];
+static uint8_t displayed_digit = 0U;
+
+static const uint8_t digit_font[10U][7U] = {
+	{0x1FU, 0x11U, 0x11U, 0x11U, 0x11U, 0x11U, 0x1FU},
+	{0x04U, 0x0CU, 0x04U, 0x04U, 0x04U, 0x04U, 0x1FU},
+	{0x1FU, 0x01U, 0x01U, 0x1FU, 0x10U, 0x10U, 0x1FU},
+	{0x1FU, 0x01U, 0x01U, 0x1FU, 0x01U, 0x01U, 0x1FU},
+	{0x11U, 0x11U, 0x11U, 0x1FU, 0x01U, 0x01U, 0x01U},
+	{0x1FU, 0x10U, 0x10U, 0x1FU, 0x01U, 0x01U, 0x1FU},
+	{0x1FU, 0x10U, 0x10U, 0x1FU, 0x11U, 0x11U, 0x1FU},
+	{0x1FU, 0x01U, 0x02U, 0x04U, 0x08U, 0x08U, 0x08U},
+	{0x1FU, 0x11U, 0x11U, 0x1FU, 0x11U, 0x11U, 0x1FU},
+	{0x1FU, 0x11U, 0x11U, 0x1FU, 0x01U, 0x01U, 0x1FU}
+};
 
 void delay(uint32_t ticks) {
 	for (int i=0; i<ticks; i++) {
@@ -60,29 +69,25 @@ static void ssd1306_set_pixel(uint8_t x, uint8_t y) {
 	}
 }
 
-static void ssd1306_draw_test_pattern(void) {
+static void ssd1306_draw_digit(uint8_t digit) {
 	for (uint32_t i = 0U; i < OLED_BUFFER_SIZE; i++) {
 		oled_buffer[i] = 0U;
 	}
 
-	for (uint8_t x = 0U; x < OLED_WIDTH; x++) {
-		ssd1306_set_pixel(x, 0U);
-		ssd1306_set_pixel(x, OLED_HEIGHT - 1U);
-	}
-	for (uint8_t y = 0U; y < OLED_HEIGHT; y++) {
-		ssd1306_set_pixel(0U, y);
-		ssd1306_set_pixel(OLED_WIDTH - 1U, y);
-
-		const uint8_t diagonal_x =
-			(uint8_t)(((uint16_t)y * (OLED_WIDTH - 1U)) / (OLED_HEIGHT - 1U));
-		ssd1306_set_pixel(diagonal_x, y);
-		ssd1306_set_pixel(OLED_WIDTH - 1U - diagonal_x, y);
+	if (digit > 9U) {
+		digit = 0U;
 	}
 
-	for (uint8_t y = 24U; y < 40U; y++) {
-		for (uint8_t x = 48U; x < 80U; x++) {
-			if ((((x - 48U) / 4U) + ((y - 24U) / 4U)) & 1U) {
-				ssd1306_set_pixel(x, y);
+	for (uint8_t row = 0U; row < 7U; row++) {
+		for (uint8_t column = 0U; column < 5U; column++) {
+			if ((digit_font[digit][row] & (uint8_t)(1U << (4U - column))) != 0U) {
+				for (uint8_t sy = 0U; sy < 5U; sy++) {
+					for (uint8_t sx = 0U; sx < 5U; sx++) {
+						ssd1306_set_pixel(
+							(uint8_t)(51U + column * 5U + sx),
+							(uint8_t)(14U + row * 5U + sy));
+					}
+				}
 			}
 		}
 	}
@@ -148,63 +153,35 @@ static void spi1_init(void) {
 	SPI1->CR1 |= SPI_CR1_SPE;
 }
 
-static void update_button(uint32_t *blink_delay) {
-	static uint8_t stable_state = 0U;
-	static uint8_t candidate_state = 0U;
-	static uint32_t stable_samples = 0U;
-	const uint8_t raw_state = (GPIOA->IDR & BUTTON_PIN) != 0U;
-
-	if (raw_state != candidate_state) {
-		candidate_state = raw_state;
-		stable_samples = 0U;
-	} else if (candidate_state != stable_state) {
-		stable_samples++;
-		if (stable_samples >= BUTTON_DEBOUNCE_SAMPLES) {
-			stable_state = candidate_state;
-			stable_samples = 0U;
-			if (stable_state != 0U) {
-				*blink_delay = (*blink_delay == BLINK_SLOW_TICKS)
-					? BLINK_FAST_TICKS
-					: BLINK_SLOW_TICKS;
-			}
-		}
-	}
-}
-
-static void wait_with_button(uint32_t ticks, uint32_t *blink_delay) {
-	while (ticks > 0U) {
-		const uint32_t step = (ticks < BUTTON_POLL_TICKS)
-			? ticks
-			: BUTTON_POLL_TICKS;
-		delay(step);
-		ticks -= step;
-		update_button(blink_delay);
-	}
+static void tim2_init(void) {
+	RCC->APB1ENR |= RCC_APB1ENR_TIM2EN;
+	TIM2->CR1 = 0U;
+	TIM2->PSC = 7199U;
+	TIM2->ARR = 9999U;
+	TIM2->EGR = TIM_EGR_UG;
+	TIM2->SR &= ~TIM_SR_UIF;
+	TIM2->CR1 |= TIM_CR1_CEN;
 }
 
 int __attribute((noreturn)) main(void) {
-	uint32_t blink_delay = BLINK_SLOW_TICKS;
-
 	RCC->APB2ENR |= RCC_APB2ENR_IOPCEN;
 	spi1_init();
-
-	// PA0 input with pull-down; the button is active high.
-	GPIOA->ODR &= ~BUTTON_PIN;
-	GPIOA->CRL &= ~(GPIO_CRL_MODE0 | GPIO_CRL_CNF0);
-	GPIOA->CRL |= GPIO_CRL_CNF0_1;
 
 	// PC13 push-pull output.
 	GPIOC->CRH &= ~(GPIO_CRH_MODE13 | GPIO_CRH_CNF13);
 	GPIOC->CRH |= GPIO_CRH_MODE13_0;
 
 	ssd1306_init();
-	ssd1306_draw_test_pattern();
+	ssd1306_draw_digit(displayed_digit);
 	ssd1306_update();
+	tim2_init();
 
-    while (1) {
-	    GPIOC->ODR &= ~LED_PIN;
-		wait_with_button(blink_delay, &blink_delay);
-	    GPIOC->ODR |= LED_PIN;
-		wait_with_button(blink_delay / 3U, &blink_delay);
-    }
+	while (1) {
+		if ((TIM2->SR & TIM_SR_UIF) != 0U) {
+			TIM2->SR &= ~TIM_SR_UIF;
+			displayed_digit = (displayed_digit == 9U) ? 0U : (uint8_t)(displayed_digit + 1U);
+			ssd1306_draw_digit(displayed_digit);
+			ssd1306_update();
+		}
+	}
 }
